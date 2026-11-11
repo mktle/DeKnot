@@ -130,14 +130,21 @@ void hpc::align_single_read(std::vector<uint64_t>& kmer_list, ankerl::unordered_
 void hpc::collect_all_chains(std::vector<uint64_t>& kmer_list, ankerl::unordered_dense::map<uint64_t, std::vector<SeqIdx>>& kmer_index, std::vector<SketchedSeq>& unitig_sketches, std::vector<int>& kmer_indices, std::vector<uint8_t>& flipped_list, std::vector<ChainHit>& hits){
     if (kmer_list.size() < 2) return;
     std::vector<ChainHit> raw;
-    ankerl::unordered_dense::map<int, size_t> skip_until;
+    // skip kmers already covered by an exact run (per placement instead of sequence)
+    // so a read in a repeat supports every copy instead of only the first one in the index
+    auto placement_key = [](const SeqIdx& hit, size_t read_idx, bool forward) -> uint64_t {
+        int64_t diag = forward ? (int64_t)hit.syncmer_idx - (int64_t)read_idx : (int64_t)hit.syncmer_idx + (int64_t)read_idx;
+        return ((uint64_t)(uint32_t)hit.seq_num << 33) | ((uint64_t)forward << 32) | (uint64_t)(uint32_t)(int32_t)diag;
+    };
+    ankerl::unordered_dense::map<uint64_t, size_t> skip_until;
     for (size_t i{0}; i + 1 < kmer_list.size(); i++){
         auto it = kmer_index.find(kmer_list[i]);
         if (it == kmer_index.end()) continue;
         for (size_t j{0}; j < it->second.size(); j++){
             SeqIdx hit = it->second[j];
-            auto sk = skip_until.find(hit.seq_num);
-            if (sk != skip_until.end() && i < sk->second) continue;
+            auto sk_f = skip_until.find(placement_key(hit, i, true));
+            auto sk_r = skip_until.find(placement_key(hit, i, false));
+            if ((sk_f != skip_until.end() && i < sk_f->second) || (sk_r != skip_until.end() && i < sk_r->second)) continue;
             size_t num_forward = hpc::check_chain_direction(true, unitig_sketches, hit, kmer_list, i, flipped_list);
             size_t num_backward = hpc::check_chain_direction(false, unitig_sketches, hit, kmer_list, i, flipped_list);
             bool use_forward = num_forward > num_backward;
@@ -147,9 +154,8 @@ void hpc::collect_all_chains(std::vector<uint64_t>& kmer_list, ankerl::unordered
             if (len < 150) continue;
             int start = use_forward ? hit.seq_pos : hit.seq_pos + KMER_SIZE - len;
             raw.emplace_back(hit.seq_num, start, len, kmer_indices[i], use_forward);
-            size_t until = i + match_len;
-            if (sk == skip_until.end()) skip_until[hit.seq_num] = until;
-            else if (until > sk->second) sk->second = until;
+            size_t& until = skip_until[placement_key(hit, i, use_forward)];
+            until = std::max(until, i + match_len);
         }
     }
     const int MAX_GAP = 100;
@@ -159,20 +165,36 @@ void hpc::collect_all_chains(std::vector<uint64_t>& kmer_list, ankerl::unordered
         if (x.forward != y.forward) return x.forward;
         return x.start < y.start;
     });
+    std::vector<ChainHit> open;
     for (size_t i{0}; i < raw.size(); i++){
-        ChainHit cur = raw[i];
-        while (i + 1 < raw.size() && raw[i + 1].utg_num == cur.utg_num && raw[i + 1].forward == cur.forward){
-            const ChainHit& nxt = raw[i + 1];
-            int gap_t = nxt.start - (cur.start + cur.len);
-            int gap_r = cur.forward ? nxt.read_start - (cur.read_start + cur.len) : cur.read_start - (nxt.read_start + nxt.len);
-            if (gap_t < -MAX_DIAG_DIFF || gap_t > MAX_GAP || gap_r < -MAX_DIAG_DIFF || gap_r > MAX_GAP || std::abs(gap_t - gap_r) > MAX_DIAG_DIFF) break;
-            int new_end = nxt.start + nxt.len;
-            if (!cur.forward) cur.read_start = nxt.read_start;
-            cur.len = new_end - cur.start;
-            i++;
+        const ChainHit& nxt = raw[i];
+        if (i > 0 && (nxt.utg_num != raw[i - 1].utg_num || nxt.forward != raw[i - 1].forward)){
+            hits.insert(hits.end(), open.begin(), open.end());
+            open.clear();
         }
-        hits.push_back(cur);
+        bool extended {false};
+        for (size_t c{0}; c < open.size(); ){
+            ChainHit& cur = open[c];
+            int gap_t = nxt.start - (cur.start + cur.len);
+            if (gap_t > MAX_GAP){
+                // targets are sorted, so this chain can't be extended any further
+                hits.push_back(cur);
+                open[c] = open.back();
+                open.pop_back();
+                continue;
+            }
+            int gap_r = cur.forward ? nxt.read_start - (cur.read_start + cur.len) : cur.read_start - (nxt.read_start + nxt.len);
+            if (!extended && gap_t >= -MAX_DIAG_DIFF && gap_r >= -MAX_DIAG_DIFF && gap_r <= MAX_GAP && std::abs(gap_t - gap_r) <= MAX_DIAG_DIFF){
+                int new_end = nxt.start + nxt.len;
+                if (!cur.forward) cur.read_start = nxt.read_start;
+                cur.len = new_end - cur.start;
+                extended = true;
+            }
+            c++;
+        }
+        if (!extended) open.push_back(nxt);
     }
+    hits.insert(hits.end(), open.begin(), open.end());
 }
 
 // return number of matching kmers
