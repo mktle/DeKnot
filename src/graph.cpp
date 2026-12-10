@@ -919,8 +919,10 @@ void Graph::trim_tips(float abs_cap){
     }
 }
 
+static const int FLOAT_GUARD_MIN_K_PRIME = 250;
+
 static bool float_guard_enabled(){
-    static const bool enabled = getenv("DK_FLOAT_GUARD") != NULL && atoi(getenv("DK_FLOAT_GUARD")) != 0;
+    static const bool enabled = getenv("DK_FLOAT_GUARD") == NULL || atoi(getenv("DK_FLOAT_GUARD")) != 0;
     return enabled;
 }
 
@@ -928,7 +930,7 @@ void Graph::remove_floaters(int threshold){
     for (size_t i{0}; i < this->unitig_list.size(); i++){
         Unitig* utg = this->unitig_list[i];
         if (utg == NULL || !utg->is_floating() || utg->get_median_freq() > threshold) continue;
-        if (float_guard_enabled() && utg->num_nodes() >= 3 * this->get_k_prime() && utg->get_median_freq() >= threshold - 1) continue;
+        if (float_guard_enabled() && this->get_k_prime() >= FLOAT_GUARD_MIN_K_PRIME && utg->num_nodes() >= 3 * this->get_k_prime() && utg->get_median_freq() >= threshold - 1) continue;
         this->destroy_unitig(utg);
     }
 }
