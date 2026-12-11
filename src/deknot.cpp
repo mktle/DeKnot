@@ -31,7 +31,7 @@ void dk_opt_init(dk_opt_t* opt){
     opt->s = 9;
     opt->init_k_prime = 2;
     opt->max_iterations = 2000;
-    opt->compact_thresh = 4;
+    opt->compact_thresh = 3;
     opt->return_hpc_utg = 0;
     opt->out_dir = NULL;
     opt->verbose = 0;
